@@ -1,0 +1,125 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <title>صوتي — النص بصوتك</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>🎙️ صوتي</h1>
+    <p class="sub">اكتب النص بالعربية واسمعه بصوتك</p>
+  </header>
+
+  <main>
+    <!-- ============ تحويل النص ============ -->
+    <section id="tab-speak" class="tab active">
+      <div id="needSetup" class="notice hidden">
+        لم يتم تجهيز صوتك بعد. افتح تبويب <b>«صوتي»</b> بالأسفل وسجّل عيّنة قصيرة من صوتك.
+      </div>
+
+      <div class="card">
+        <label for="text">النص</label>
+        <textarea id="text" rows="8" placeholder="اكتب أو الصق النص العربي هنا..."></textarea>
+        <div class="row between small">
+          <span id="charCount">٠ حرف</span>
+          <span>
+            <button id="pasteBtn" class="link" type="button">لصق</button>
+            <button id="clearBtn" class="link" type="button">مسح</button>
+          </span>
+        </div>
+        <button id="speakBtn" class="primary" type="button">🔊 حوّل إلى صوتي</button>
+        <div id="speakStatus" class="status" role="status"></div>
+      </div>
+
+      <div id="resultCard" class="card hidden">
+        <audio id="player" controls></audio>
+        <div class="row">
+          <button id="downloadBtn" type="button">⬇️ حفظ الملف</button>
+          <button id="shareBtn" type="button">📤 مشاركة</button>
+        </div>
+      </div>
+
+      <p class="tip">💡 لنطق أدق، أضف التشكيل للكلمات التي قد تُقرأ بأكثر من طريقة (مثل: عَلِمَ / عِلْم).</p>
+    </section>
+
+    <!-- ============ إعداد الصوت ============ -->
+    <section id="tab-voice" class="tab">
+      <div class="card">
+        <h2>عيّنة صوتك</h2>
+        <div id="voiceInfo" class="small"></div>
+        <p class="small">سجّل من ١٥ إلى ٣٠ ثانية في مكان هادئ وأنت تقرأ هذا النص بصوتك الطبيعي. العيّنة تُحفظ على هاتفك وتُرسل مع كل نص ليُقرأ بنبرة صوتك.</p>
+        <blockquote id="script">
+          السلام عليكم ورحمة الله وبركاته. أسجّل هذا المقطع بصوتي الطبيعي كي يتعلّم التطبيق طريقة نطقي ونبرة صوتي.
+          في الصباح الباكر أحبّ أن أشرب كوبًا من الشاي، ثم أقرأ قليلًا قبل أن أبدأ يومي.
+          هل جرّبت يومًا أن تمشي على شاطئ البحر وقت الغروب؟ إنه شعور رائع حقًّا!
+          العلم نور، والصبر مفتاح الفرج، ومن جدّ وجد، ومن زرع حصد.
+        </blockquote>
+
+        <div class="row">
+          <button id="recBtn" type="button">⏺️ ابدأ التسجيل</button>
+          <span id="recTime" class="mono">00:00</span>
+        </div>
+        <label class="filelabel">أو اختر ملفًا صوتيًا جاهزًا
+          <input id="fileInput" type="file" accept="audio/*">
+        </label>
+        <audio id="samplePlayer" controls class="hidden"></audio>
+
+        <label class="check"><input id="consent" type="checkbox"> أؤكد أن هذا صوتي أنا.</label>
+        <button id="saveVoiceBtn" class="primary" type="button" disabled>✅ اعتمد هذه العيّنة</button>
+        <div id="cloneStatus" class="status" role="status"></div>
+      </div>
+
+      <div class="card">
+        <h2>رمز Hugging Face (اختياري ومجاني)</h2>
+        <p class="small">التطبيق يعمل بدون أي حساب، لكن الحصة اليومية المجانية صغيرة. لزيادتها أنشئ حسابًا مجانيًا على huggingface.co ثم من <b>Settings ← Access Tokens</b> أنشئ رمزًا من نوع Read والصقه هنا. الرمز يُحفظ على هاتفك فقط.</p>
+        <input id="hfToken" type="password" dir="ltr" autocomplete="off" placeholder="hf_...">
+        <button id="saveTokenBtn" type="button">حفظ</button>
+        <div id="keyStatus" class="status" role="status"></div>
+      </div>
+    </section>
+
+    <!-- ============ السجل ============ -->
+    <section id="tab-history" class="tab">
+      <div id="historyList"></div>
+      <p id="historyEmpty" class="tip">لا توجد مقاطع محفوظة بعد.</p>
+    </section>
+
+    <!-- ============ الإعدادات ============ -->
+    <section id="tab-settings" class="tab">
+      <div class="card">
+        <h2>إعدادات الصوت</h2>
+        <label for="exaggeration">التعبير والانفعال <output id="exaggerationOut"></output></label>
+        <input id="exaggeration" type="range" min="0.25" max="1" step="0.05">
+        <label for="pace">الالتزام بإيقاع العيّنة <output id="paceOut"></output></label>
+        <input id="pace" type="range" min="0.2" max="1" step="0.05">
+        <button id="resetSettings" type="button">إعادة القيم الافتراضية</button>
+      </div>
+      <div class="card">
+        <h2>الخادم (متقدم)</h2>
+        <p class="small">التطبيق يستخدم نموذج Chatterbox المفتوح المصدر على مساحة مجانية في Hugging Face. إن أنشأت نسخة خاصة بك من المساحة ضع عنوانها هنا.</p>
+        <input id="space" type="url" dir="ltr" autocomplete="off">
+        <button id="saveSpaceBtn" type="button">حفظ</button>
+        <div id="spaceStatus" class="status" role="status"></div>
+      </div>
+      <div class="card">
+        <button id="forgetBtn" class="danger" type="button">حذف عيّنة الصوت والبيانات من هذا الهاتف</button>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabs">
+    <button data-tab="speak" class="active">🔊<span>تحويل</span></button>
+    <button data-tab="voice">🎙️<span>صوتي</span></button>
+    <button data-tab="history">🕘<span>السجل</span></button>
+    <button data-tab="settings">⚙️<span>إعدادات</span></button>
+  </nav>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
