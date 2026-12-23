@@ -328,8 +328,18 @@
   };
 
   const fileName = () => "sawti-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".wav";
-  $("downloadBtn").onclick = () => {
+  // داخل تطبيق أندرويد: التنزيل والمشاركة يمران عبر جسر SawtiNative
+  const native = window.SawtiNative || null;
+  async function toBase64(blob) {
+    const bytes = new Uint8Array(await blob.arrayBuffer());
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode.apply(null, bytes.subarray(i, i + 0x8000));
+    return btoa(bin);
+  }
+
+  $("downloadBtn").onclick = async () => {
     if (!currentUrl) return;
+    if (native) return native.save(await toBase64(currentBlob), fileName());
     const a = document.createElement("a");
     a.href = currentUrl;
     a.download = fileName();
@@ -339,6 +349,7 @@
   };
   $("shareBtn").onclick = async () => {
     if (!currentBlob) return;
+    if (native) return native.share(await toBase64(currentBlob), fileName());
     const file = new File([currentBlob], fileName(), { type: "audio/wav" });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try { await navigator.share({ files: [file] }); } catch { /* أُلغيت المشاركة */ }
@@ -495,7 +506,7 @@
   loadSettingsUI();
   refreshVoiceInfo();
   voiceGet().then((b) => { voice = b || null; refreshVoiceInfo(); if (voice) showSample(voice); }).catch(() => {});
-  if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
+  if (!native && "serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 
   window.__sawti = { splitText }; // للاختبار
 })();
