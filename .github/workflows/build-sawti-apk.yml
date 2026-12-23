@@ -2,7 +2,7 @@ name: Build Sawti Android APK
 
 on:
   push:
-    branches: [main]
+    branches: [main, ccr-e64f0bbf-go6vdh]
     paths:
       - "android-sawti/**"
       - "sawti/**"
