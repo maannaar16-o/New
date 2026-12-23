@@ -1,0 +1,140 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f766e">
+  <title>صوتي — النص بصوتك</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icons/icon-192.png">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+  <header class="top">
+    <h1>🎙️ صوتي</h1>
+    <p class="sub">اكتب النص بالعربية واسمعه بصوتك</p>
+  </header>
+
+  <main>
+    <!-- ============ تحويل النص ============ -->
+    <section id="tab-speak" class="tab active">
+      <div id="needSetup" class="notice hidden">
+        لم يتم تجهيز صوتك بعد. افتح تبويب <b>«صوتي»</b> بالأسفل لإضافة المفتاح وتسجيل صوتك.
+      </div>
+
+      <div class="card">
+        <label for="text">النص</label>
+        <textarea id="text" rows="8" placeholder="اكتب أو الصق النص العربي هنا..."></textarea>
+        <div class="row between small">
+          <span id="charCount">٠ حرف</span>
+          <span>
+            <button id="pasteBtn" class="link" type="button">لصق</button>
+            <button id="clearBtn" class="link" type="button">مسح</button>
+          </span>
+        </div>
+        <button id="speakBtn" class="primary" type="button">🔊 حوّل إلى صوتي</button>
+        <div id="speakStatus" class="status" role="status"></div>
+      </div>
+
+      <div id="resultCard" class="card hidden">
+        <audio id="player" controls></audio>
+        <div class="row">
+          <button id="downloadBtn" type="button">⬇️ حفظ الملف</button>
+          <button id="shareBtn" type="button">📤 مشاركة</button>
+        </div>
+      </div>
+
+      <p class="tip">💡 لنطق أدق، أضف التشكيل للكلمات التي قد تُقرأ بأكثر من طريقة (مثل: عَلِمَ / عِلْم).</p>
+    </section>
+
+    <!-- ============ إعداد الصوت ============ -->
+    <section id="tab-voice" class="tab">
+      <div class="card">
+        <h2>١. مفتاح ElevenLabs</h2>
+        <p class="small">أنشئ حسابًا على elevenlabs.io ثم انسخ مفتاح الـ API من صفحة <b>API Keys</b>. استنساخ الصوت يتطلب باقة مدفوعة (Starter أو أعلى). المفتاح يُحفظ على هاتفك فقط.</p>
+        <input id="apiKey" type="password" dir="ltr" autocomplete="off" placeholder="sk_...">
+        <button id="saveKeyBtn" type="button">حفظ والتحقق</button>
+        <div id="keyStatus" class="status" role="status"></div>
+      </div>
+
+      <div class="card">
+        <h2>٢. صوتك</h2>
+        <div id="voiceInfo" class="small"></div>
+
+        <label for="voiceSelect">اختر صوتًا موجودًا في حسابك</label>
+        <select id="voiceSelect"><option value="">— لا يوجد —</option></select>
+
+        <h3>أو أنشئ نسخة جديدة من صوتك</h3>
+        <p class="small">سجّل دقيقة تقريبًا في مكان هادئ وأنت تقرأ هذا النص بصوتك الطبيعي:</p>
+        <blockquote id="script">
+          السلام عليكم ورحمة الله وبركاته. أسجّل هذا المقطع بصوتي الطبيعي كي يتعلّم التطبيق طريقة نطقي ونبرة صوتي.
+          في الصباح الباكر أحبّ أن أشرب كوبًا من الشاي، ثم أقرأ قليلًا قبل أن أبدأ يومي.
+          هل جرّبت يومًا أن تمشي على شاطئ البحر وقت الغروب؟ إنه شعور رائع حقًّا!
+          العلم نور، والصبر مفتاح الفرج، ومن جدّ وجد، ومن زرع حصد.
+          أتحدث الآن بهدوء ووضوح، أحيانًا أرفع صوتي قليلًا، وأحيانًا أتكلم ببطء، حتى تظهر كل تفاصيل صوتي.
+          شكرًا جزيلًا على الاستماع، وإلى اللقاء في تسجيل آخر إن شاء الله.
+        </blockquote>
+
+        <div class="row">
+          <button id="recBtn" type="button">⏺️ ابدأ التسجيل</button>
+          <span id="recTime" class="mono">00:00</span>
+        </div>
+        <label class="filelabel">أو اختر ملفًا صوتيًا جاهزًا
+          <input id="fileInput" type="file" accept="audio/*">
+        </label>
+        <audio id="samplePlayer" controls class="hidden"></audio>
+
+        <label class="check"><input id="consent" type="checkbox"> أؤكد أن هذا صوتي أنا.</label>
+        <button id="cloneBtn" class="primary" type="button" disabled>✨ أنشئ نسخة صوتي</button>
+        <div id="cloneStatus" class="status" role="status"></div>
+      </div>
+    </section>
+
+    <!-- ============ السجل ============ -->
+    <section id="tab-history" class="tab">
+      <div id="historyList"></div>
+      <p id="historyEmpty" class="tip">لا توجد مقاطع محفوظة بعد.</p>
+    </section>
+
+    <!-- ============ الإعدادات ============ -->
+    <section id="tab-settings" class="tab">
+      <div class="card">
+        <h2>إعدادات الصوت</h2>
+        <label for="model">النموذج</label>
+        <select id="model">
+          <option value="eleven_multilingual_v2">Multilingual v2 — جودة عالية (موصى به)</option>
+          <option value="eleven_v3">Eleven v3 — الأكثر تعبيرًا</option>
+          <option value="eleven_flash_v2_5">Flash v2.5 — الأسرع والأرخص</option>
+        </select>
+
+        <label for="stability">الثبات <output id="stabilityOut"></output></label>
+        <input id="stability" type="range" min="0" max="1" step="0.05">
+        <label for="similarity">التشابه مع صوتك <output id="similarityOut"></output></label>
+        <input id="similarity" type="range" min="0" max="1" step="0.05">
+        <label for="speed">السرعة <output id="speedOut"></output></label>
+        <input id="speed" type="range" min="0.7" max="1.2" step="0.05">
+        <p class="small">الثبات والتشابه والسرعة لا تُطبَّق مع نموذج Eleven v3.</p>
+        <button id="resetSettings" type="button">إعادة القيم الافتراضية</button>
+      </div>
+      <div class="card">
+        <h2>الرصيد</h2>
+        <div id="quota" class="small">—</div>
+        <button id="quotaBtn" type="button">تحديث</button>
+      </div>
+      <div class="card">
+        <button id="forgetBtn" class="danger" type="button">حذف المفتاح والبيانات من هذا الهاتف</button>
+      </div>
+    </section>
+  </main>
+
+  <nav class="tabs">
+    <button data-tab="speak" class="active">🔊<span>تحويل</span></button>
+    <button data-tab="voice">🎙️<span>صوتي</span></button>
+    <button data-tab="history">🕘<span>السجل</span></button>
+    <button data-tab="settings">⚙️<span>إعدادات</span></button>
+  </nav>
+
+  <script src="js/app.js"></script>
+</body>
+</html>
