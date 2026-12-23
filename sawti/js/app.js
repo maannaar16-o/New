@@ -1,13 +1,18 @@
-/* صوتي — تحويل النص العربي إلى كلام بصوت المستخدم عبر ElevenLabs.
-   كل شيء يعمل داخل المتصفح: المفتاح والإعدادات في localStorage والمقاطع في IndexedDB. */
+/* صوتي — تحويل النص العربي إلى كلام بصوت المستخدم، مجانًا.
+   يعتمد على نموذج Chatterbox Multilingual المفتوح المصدر عبر مساحة Gradio على Hugging Face.
+   عيّنة الصوت والمقاطع في IndexedDB، والإعدادات في localStorage. */
 (() => {
   "use strict";
 
-  const API = "https://api.elevenlabs.io/v1";
-  const MAX_CHUNK = 2500;        // حد آمن لعدد الحروف في الطلب الواحد لكل النماذج
-  const MAX_REC_SECONDS = 90;    // دقيقة تقريبًا تكفي للاستنساخ الفوري
+  const DEFAULT_SPACE = "https://resembleai-chatterbox-multilingual-tts.hf.space";
+  const FN = "/generate_tts_audio";
+  const MAX_CHUNK = 280;         // المساحة تقطع أي نص بعد ٣٠٠ حرف
+  const SAMPLE_SECONDS = 30;     // النموذج يكتفي بثوانٍ قليلة من العيّنة
+  const RATE = 24000;            // معدل العيّنة الذي يخرجه النموذج
+  const GAP_SECONDS = 0.3;       // وقفة قصيرة بين الأجزاء
+  const SEED = 20260;            // بذرة ثابتة ليبقى الصوت متسقًا بين الأجزاء
   const HISTORY_LIMIT = 20;
-  const DEFAULTS = { model: "eleven_multilingual_v2", stability: 0.5, similarity: 0.8, speed: 1 };
+  const DEFAULTS = { exaggeration: 0.5, pace: 0.5 };
 
   const $ = (id) => document.getElementById(id);
   const store = {
@@ -22,86 +27,192 @@
     el.className = "status" + (kind ? " " + kind : "");
   }
 
-  /* ---------------- ElevenLabs ---------------- */
+  /* ---------------- الصوتيات ---------------- */
 
-  function explain(status, body) {
-    const d = body && body.detail;
-    const code = d && typeof d === "object" ? d.status : "";
-    const msg = d && typeof d === "object" ? d.message : typeof d === "string" ? d : "";
-    if (status === 401 && /quota/.test(code)) return "انتهى رصيد الحروف في حسابك على ElevenLabs.";
-    if (status === 401 && /missing_permissions/.test(code)) return "المفتاح لا يملك الصلاحية المطلوبة. فعّل صلاحيات Text to Speech و Voices للمفتاح.";
-    if (status === 401) return "مفتاح الـ API غير صحيح." + (msg ? " (" + msg + ")" : "");
-    if (/can_not_use_instant_voice_cloning|subscription/.test(code)) return "باقتك الحالية لا تسمح باستنساخ الصوت. تحتاج باقة Starter أو أعلى.";
-    if (/voice_limit_reached/.test(code)) return "وصلت للحد الأقصى من الأصوات في حسابك. احذف صوتًا قديمًا من موقع ElevenLabs.";
-    if (/voice_not_found/.test(code)) return "الصوت المحفوظ لم يعد موجودًا في حسابك. اختر صوتًا آخر أو أنشئ نسخة جديدة.";
-    if (status === 429) return "طلبات كثيرة في وقت قصير. انتظر قليلًا ثم حاول مرة أخرى.";
-    return "خطأ من ElevenLabs (" + status + ")" + (msg ? ": " + msg : "");
+  function audioCtx() {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    return new Ctx({ sampleRate: RATE });
   }
 
-  async function api(path, opts = {}) {
-    const key = store.get("key", "");
-    if (!key) throw new Error("أضف مفتاح ElevenLabs أولًا من تبويب «صوتي».");
+  // يفك أي ملف صوتي إلى عيّنات أحادية القناة بمعدل RATE.
+  async function decodeMono(arrayBuffer) {
+    const ctx = audioCtx();
+    try {
+      const buf = await ctx.decodeAudioData(arrayBuffer);
+      const mono = new Float32Array(buf.length);
+      for (let c = 0; c < buf.numberOfChannels; c++) {
+        const d = buf.getChannelData(c);
+        for (let i = 0; i < buf.length; i++) mono[i] += d[i] / buf.numberOfChannels;
+      }
+      return mono;
+    } finally {
+      ctx.close();
+    }
+  }
+
+  function encodeWav(samples) {
+    const n = samples.length;
+    const out = new DataView(new ArrayBuffer(44 + n * 2));
+    const w = (o, s) => { for (let i = 0; i < s.length; i++) out.setUint8(o + i, s.charCodeAt(i)); };
+    w(0, "RIFF"); out.setUint32(4, 36 + n * 2, true); w(8, "WAVEfmt ");
+    out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
+    out.setUint32(24, RATE, true); out.setUint32(28, RATE * 2, true);
+    out.setUint16(32, 2, true); out.setUint16(34, 16, true);
+    w(36, "data"); out.setUint32(40, n * 2, true);
+    for (let i = 0; i < n; i++) {
+      const v = Math.max(-1, Math.min(1, samples[i]));
+      out.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
+    }
+    return new Blob([out], { type: "audio/wav" });
+  }
+
+  /* ---------------- خادم الصوت (Gradio) ---------------- */
+
+  const spaceBase = () => store.get("space", DEFAULT_SPACE).replace(/\/+$/, "") + "/gradio_api";
+  function authHeaders() {
+    const t = store.get("token", "");
+    return t ? { Authorization: "Bearer " + t } : {};
+  }
+
+  function explain(msg) {
+    const m = String(msg || "");
+    if (/quota|runs limit/i.test(m)) {
+      return store.get("token", "")
+        ? "انتهت حصتك المجانية اليوم على Hugging Face. تتجدد بعد ٢٤ ساعة."
+        : "انتهت الحصة المجانية اليوم بدون حساب. أضف رمز Hugging Face المجاني من تبويب «صوتي» لحصة أكبر، أو حاول غدًا.";
+    }
+    if (/token|unauthorized|401/i.test(m)) return "رمز Hugging Face غير صحيح. راجعه في تبويب «صوتي» أو احذفه.";
+    if (/gpu|aborted|timeout|busy/i.test(m)) return "الخادم المجاني مشغول الآن. انتظر قليلًا ثم حاول مرة أخرى.";
+    return "تعذر التحويل" + (m ? ": " + m : ". حاول مرة أخرى بعد قليل.");
+  }
+
+  async function call(url, opts = {}) {
     let res;
     try {
-      res = await fetch(API + path, { ...opts, headers: { "xi-api-key": key, ...(opts.headers || {}) } });
+      res = await fetch(url, { ...opts, headers: { ...authHeaders(), ...(opts.headers || {}) } });
     } catch {
-      throw new Error("تعذر الاتصال. تأكد من الإنترنت ثم حاول مرة أخرى.");
+      throw new Error("تعذر الاتصال بالخادم. تأكد من الإنترنت ثم حاول مرة أخرى.");
     }
-    if (!res.ok) {
-      let body = null;
-      try { body = await res.json(); } catch { /* رد غير JSON */ }
-      throw new Error(explain(res.status, body));
-    }
+    if (res.status === 401 || res.status === 403) throw new Error(explain("401"));
+    if (res.status === 503 || res.status === 502) throw new Error("الخادم المجاني يستيقظ الآن أو متوقف مؤقتًا. حاول بعد دقيقة.");
+    if (!res.ok) throw new Error(explain("HTTP " + res.status));
     return res;
+  }
+
+  // يرفع عيّنة الصوت ويعيد مسارها على الخادم.
+  async function uploadSample(blob) {
+    const form = new FormData();
+    form.append("files", blob, "my-voice.wav");
+    const res = await call(spaceBase() + "/upload", { method: "POST", body: form });
+    const paths = await res.json();
+    if (!Array.isArray(paths) || !paths[0]) throw new Error(explain("upload"));
+    return paths[0];
+  }
+
+  // يولّد جزءًا واحدًا عبر طابور Gradio ويعيد رابط ملف الصوت الناتج.
+  async function generate(text, samplePath, s) {
+    const session = Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const data = [text, "ar", { path: samplePath, meta: { _type: "gradio.FileData" } }, s.exaggeration, 0.8, SEED, s.pace];
+    await call(spaceBase() + "/queue/join", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ data, api_name: FN, fn_index: await fnIndex(), session_hash: session }),
+    });
+
+    const res = await call(spaceBase() + "/queue/data?session_hash=" + session);
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = "";
+    for (;;) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.indexOf("\n\n")) >= 0) {
+        const line = buf.slice(0, i).split("\n").find((l) => l.startsWith("data:"));
+        buf = buf.slice(i + 2);
+        if (!line) continue;
+        let ev;
+        try { ev = JSON.parse(line.slice(5)); } catch { continue; }
+        if (ev.msg === "process_completed") {
+          reader.cancel().catch(() => {});
+          const out = ev.output || {};
+          if (!ev.success || !out.data || !out.data[0]) throw new Error(explain(out.error || ev.title));
+          const f = out.data[0];
+          return f.url || spaceBase() + "/file=" + f.path;
+        }
+        if (ev.msg === "unexpected_error") throw new Error(explain(ev.message));
+      }
+    }
+    throw new Error(explain("انقطع الاتصال قبل اكتمال التحويل"));
+  }
+
+  // رقم الدالة داخل المساحة (يُقرأ مرة واحدة من إعداداتها).
+  let fnIndexCache = null;
+  async function fnIndex() {
+    if (fnIndexCache && fnIndexCache.base === spaceBase()) return fnIndexCache.id;
+    const cfg = await (await call(spaceBase().replace(/\/gradio_api$/, "") + "/config")).json();
+    const dep = (cfg.dependencies || []).find((d) => "/" + d.api_name === FN);
+    if (!dep) throw new Error("عنوان الخادم لا يشغّل نموذج Chatterbox المتوقع. راجعه في الإعدادات.");
+    fnIndexCache = { base: spaceBase(), id: dep.id };
+    return dep.id;
   }
 
   /* ---------------- تقسيم النص ---------------- */
 
-  // يقسم النص الطويل عند نهايات الجمل حتى لا يتجاوز أي جزء حد النموذج.
+  // يقسم النص عند نهايات الجمل ثم الفواصل ثم المسافات حتى لا يتجاوز أي جزء حد الخادم.
   function splitText(text, max = MAX_CHUNK) {
     const sentences = text.match(/[^.!?؟؛\n]+[.!?؟؛\n]*/g) || [text];
     const chunks = [];
     let cur = "";
+    const flush = () => { if (cur.trim()) chunks.push(cur.trim()); cur = ""; };
     for (let s of sentences) {
-      while (s.length > max) {            // جملة واحدة أطول من الحد: اقطعها عند مسافة
-        let cut = s.lastIndexOf(" ", max);
-        if (cut < max / 2) cut = max;
-        if (cur.trim()) { chunks.push(cur.trim()); cur = ""; }
+      while (s.length > max) {
+        let cut = Math.max(s.lastIndexOf("،", max), s.lastIndexOf(",", max)) + 1;
+        if (cut < max / 3) cut = s.lastIndexOf(" ", max);
+        if (cut < max / 3) cut = max;
+        flush();
         chunks.push(s.slice(0, cut).trim());
         s = s.slice(cut);
       }
-      if ((cur + s).length > max && cur.trim()) { chunks.push(cur.trim()); cur = ""; }
+      if ((cur + s).length > max) flush();
       cur += s;
     }
-    if (cur.trim()) chunks.push(cur.trim());
-    return chunks;
+    flush();
+    return chunks.filter(Boolean);
   }
 
-  /* ---------------- السجل (IndexedDB) ---------------- */
+  /* ---------------- التخزين (IndexedDB) ---------------- */
 
   function db() {
     return new Promise((resolve, reject) => {
-      const r = indexedDB.open("sawti", 1);
-      r.onupgradeneeded = () => r.result.createObjectStore("clips", { keyPath: "id", autoIncrement: true });
+      const r = indexedDB.open("sawti", 2);
+      r.onupgradeneeded = () => {
+        const d = r.result;
+        if (!d.objectStoreNames.contains("clips")) d.createObjectStore("clips", { keyPath: "id", autoIncrement: true });
+        if (!d.objectStoreNames.contains("voice")) d.createObjectStore("voice");
+      };
       r.onsuccess = () => resolve(r.result);
       r.onerror = () => reject(r.error);
     });
   }
-  async function tx(mode, fn) {
+  async function tx(name, mode, fn) {
     const d = await db();
     return new Promise((resolve, reject) => {
-      const t = d.transaction("clips", mode);
-      const out = fn(t.objectStore("clips"));
-      t.oncomplete = () => resolve(out && out.result);
-      t.onerror = () => reject(t.error);
+      const t = d.transaction(name, mode);
+      const out = fn(t.objectStore(name));
+      t.oncomplete = () => { d.close(); resolve(out && out.result); };
+      t.onerror = () => { d.close(); reject(t.error); };
     });
   }
-  const clipsAll = () => tx("readonly", (s) => s.getAll());
+  const voiceGet = () => tx("voice", "readonly", (s) => s.get("sample"));
+  const voiceSet = (blob) => tx("voice", "readwrite", (s) => s.put(blob, "sample"));
+  const clipsAll = () => tx("clips", "readonly", (s) => s.getAll());
   async function clipAdd(text, blob) {
-    await tx("readwrite", (s) => s.add({ text, blob, at: Date.now() }));
+    await tx("clips", "readwrite", (s) => s.add({ text, blob, at: Date.now() }));
     const all = await clipsAll();
     const extra = all.slice(0, Math.max(0, all.length - HISTORY_LIMIT));
-    if (extra.length) await tx("readwrite", (s) => { extra.forEach((c) => s.delete(c.id)); });
+    if (extra.length) await tx("clips", "readwrite", (s) => { extra.forEach((c) => s.delete(c.id)); });
   }
 
   const urls = [];
@@ -133,7 +244,7 @@
       reuse.onclick = () => { $("text").value = c.text; updateCount(); showTab("speak"); };
       const del = document.createElement("button");
       del.textContent = "🗑️ حذف";
-      del.onclick = async () => { await tx("readwrite", (s) => s.delete(c.id)); renderHistory(); };
+      del.onclick = async () => { await tx("clips", "readwrite", (s) => s.delete(c.id)); renderHistory(); };
       row.append(reuse, del);
       card.append(p, when, audio, row);
       list.append(card);
@@ -152,6 +263,7 @@
 
   /* ---------------- تحويل النص ---------------- */
 
+  let voice = null;         // عيّنة الصوت المعتمدة (Blob)
   let currentBlob = null;
   let currentUrl = null;
 
@@ -170,36 +282,36 @@
     }
   };
 
-  function refreshSetupNotice() {
-    $("needSetup").classList.toggle("hidden", !!(store.get("key", "") && store.get("voiceId", "")));
+  function refreshVoiceInfo() {
+    $("voiceInfo").textContent = voice ? "✅ عيّنة صوتك محفوظة وجاهزة. يمكنك تسجيل عيّنة جديدة لاستبدالها." : "لم تُحفظ عيّنة صوت بعد.";
+    $("needSetup").classList.toggle("hidden", !!voice);
   }
 
   $("speakBtn").onclick = async () => {
     const st = $("speakStatus");
     const text = $("text").value.trim();
-    const voiceId = store.get("voiceId", "");
     if (!text) return setStatus(st, "اكتب نصًا أولًا.", "err");
-    if (!store.get("key", "") || !voiceId) { refreshSetupNotice(); return setStatus(st, "جهّز صوتك أولًا من تبويب «صوتي».", "err"); }
+    if (!voice) return setStatus(st, "سجّل عيّنة صوتك أولًا من تبويب «صوتي».", "err");
 
     const s = { ...DEFAULTS, ...store.get("settings", {}) };
     const chunks = splitText(text);
     const parts = [];
     $("speakBtn").disabled = true;
     try {
+      setStatus(st, "جارٍ إرسال عيّنة صوتك…");
+      const samplePath = await uploadSample(voice);
       for (let i = 0; i < chunks.length; i++) {
-        setStatus(st, chunks.length > 1 ? `جارٍ التحويل… (${arNum(i + 1)} من ${arNum(chunks.length)})` : "جارٍ التحويل…");
-        const body = { text: chunks[i], model_id: s.model };
-        if (s.model !== "eleven_v3") {
-          body.voice_settings = { stability: s.stability, similarity_boost: s.similarity, speed: s.speed, use_speaker_boost: true };
-        }
-        const res = await api(`/text-to-speech/${encodeURIComponent(voiceId)}?output_format=mp3_44100_128`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", Accept: "audio/mpeg" },
-          body: JSON.stringify(body),
-        });
-        parts.push(await res.arrayBuffer());
+        setStatus(st, chunks.length > 1 ? `جارٍ التحويل… (${arNum(i + 1)} من ${arNum(chunks.length)})` : "جارٍ التحويل… قد يستغرق نصف دقيقة");
+        const url = await generate(chunks[i], samplePath, s);
+        parts.push(await decodeMono(await (await call(url)).arrayBuffer()));
       }
-      currentBlob = new Blob(parts, { type: "audio/mpeg" });
+      // ضم الأجزاء في ملف واحد مع وقفة قصيرة بينها
+      const gap = Math.round(GAP_SECONDS * RATE);
+      const total = parts.reduce((n, p) => n + p.length, 0) + gap * (parts.length - 1);
+      const all = new Float32Array(total);
+      let off = 0;
+      for (const p of parts) { all.set(p, off); off += p.length + gap; }
+      currentBlob = encodeWav(all);
       if (currentUrl) URL.revokeObjectURL(currentUrl);
       currentUrl = URL.createObjectURL(currentBlob);
       $("player").src = currentUrl;
@@ -208,13 +320,14 @@
       setStatus(st, "تم ✅", "ok");
       clipAdd(text, currentBlob).catch(() => { /* السجل اختياري */ });
     } catch (e) {
-      setStatus(st, e.message, "err");
+      const done = parts.length ? ` (اكتمل ${arNum(parts.length)} من ${arNum(chunks.length)} أجزاء قبل التوقف)` : "";
+      setStatus(st, e.message + done, "err");
     } finally {
       $("speakBtn").disabled = false;
     }
   };
 
-  const fileName = () => "sawti-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".mp3";
+  const fileName = () => "sawti-" + new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-") + ".wav";
   $("downloadBtn").onclick = () => {
     if (!currentUrl) return;
     const a = document.createElement("a");
@@ -226,7 +339,7 @@
   };
   $("shareBtn").onclick = async () => {
     if (!currentBlob) return;
-    const file = new File([currentBlob], fileName(), { type: "audio/mpeg" });
+    const file = new File([currentBlob], fileName(), { type: "audio/wav" });
     if (navigator.canShare && navigator.canShare({ files: [file] })) {
       try { await navigator.share({ files: [file] }); } catch { /* أُلغيت المشاركة */ }
     } else {
@@ -234,104 +347,34 @@
     }
   };
 
-  /* ---------------- المفتاح والأصوات ---------------- */
+  /* ---------------- عيّنة الصوت ---------------- */
 
-  async function loadVoices() {
-    const sel = $("voiceSelect");
-    const res = await api("/voices");
-    const { voices = [] } = await res.json();
-    // أصوات المستخدم المستنسخة أولًا
-    voices.sort((a, b) => (b.category === "cloned") - (a.category === "cloned"));
-    sel.textContent = "";
-    sel.append(new Option("— اختر —", ""));
-    for (const v of voices) sel.append(new Option(v.name + (v.category === "cloned" ? " (صوتك)" : ""), v.voice_id));
-    sel.value = store.get("voiceId", "");
-    if (store.get("voiceId", "") && !sel.value) {
-      store.del("voiceId");
-      store.del("voiceName");
-    }
-    refreshVoiceInfo();
-  }
-
-  function refreshVoiceInfo() {
-    const name = store.get("voiceName", "");
-    $("voiceInfo").textContent = store.get("voiceId", "") ? "الصوت المستخدم الآن: " + (name || "—") : "لم يتم اختيار صوت بعد.";
-    refreshSetupNotice();
-  }
-
-  $("saveKeyBtn").onclick = async () => {
-    const st = $("keyStatus");
-    const key = $("apiKey").value.trim();
-    if (!key) return setStatus(st, "الصق المفتاح أولًا.", "err");
-    const old = store.get("key", "");
-    store.set("key", key);
-    setStatus(st, "جارٍ التحقق…");
-    try {
-      await loadVoices();
-      setStatus(st, "تم حفظ المفتاح ✅", "ok");
-    } catch (e) {
-      if (old) store.set("key", old); else store.del("key");
-      setStatus(st, e.message, "err");
-    }
-    refreshSetupNotice();
-  };
-
-  $("voiceSelect").onchange = (e) => {
-    const opt = e.target.selectedOptions[0];
-    if (e.target.value) { store.set("voiceId", e.target.value); store.set("voiceName", opt.textContent); }
-    else { store.del("voiceId"); store.del("voiceName"); }
-    refreshVoiceInfo();
-  };
-
-  /* ---------------- تسجيل العينة ---------------- */
-
-  let sample = null;        // Blob جاهز للرفع
-  let sampleName = "sample.wav";
+  let pending = null;       // عيّنة مسجلة لم تُعتمد بعد
   let recorder = null;
   let recTimer = null;
   let sampleUrl = null;
 
-  function setSample(blob, name) {
-    sample = blob;
-    sampleName = name;
+  function showSample(blob) {
     if (sampleUrl) URL.revokeObjectURL(sampleUrl);
     sampleUrl = URL.createObjectURL(blob);
     $("samplePlayer").src = sampleUrl;
     $("samplePlayer").classList.remove("hidden");
-    refreshCloneBtn();
   }
-  function refreshCloneBtn() {
-    $("cloneBtn").disabled = !(sample && $("consent").checked);
+  function refreshSaveBtn() {
+    $("saveVoiceBtn").disabled = !(pending && $("consent").checked);
   }
-  $("consent").onchange = refreshCloneBtn;
+  $("consent").onchange = refreshSaveBtn;
 
-  // يحوّل التسجيل (webm/mp4 حسب المتصفح) إلى WAV أحادي القناة يقبله ElevenLabs دائمًا.
-  async function toWav(blob) {
-    const Ctx = window.AudioContext || window.webkitAudioContext;
-    const ctx = new Ctx({ sampleRate: 44100 });
-    try {
-      const buf = await ctx.decodeAudioData(await blob.arrayBuffer());
-      const n = buf.length;
-      const mono = new Float32Array(n);
-      for (let c = 0; c < buf.numberOfChannels; c++) {
-        const d = buf.getChannelData(c);
-        for (let i = 0; i < n; i++) mono[i] += d[i] / buf.numberOfChannels;
-      }
-      const out = new DataView(new ArrayBuffer(44 + n * 2));
-      const w = (o, s) => { for (let i = 0; i < s.length; i++) out.setUint8(o + i, s.charCodeAt(i)); };
-      w(0, "RIFF"); out.setUint32(4, 36 + n * 2, true); w(8, "WAVEfmt ");
-      out.setUint32(16, 16, true); out.setUint16(20, 1, true); out.setUint16(22, 1, true);
-      out.setUint32(24, buf.sampleRate, true); out.setUint32(28, buf.sampleRate * 2, true);
-      out.setUint16(32, 2, true); out.setUint16(34, 16, true);
-      w(36, "data"); out.setUint32(40, n * 2, true);
-      for (let i = 0; i < n; i++) {
-        const v = Math.max(-1, Math.min(1, mono[i]));
-        out.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true);
-      }
-      return { blob: new Blob([out], { type: "audio/wav" }), seconds: buf.duration };
-    } finally {
-      ctx.close();
-    }
+  // يحوّل أي تسجيل أو ملف إلى WAV أحادي قصير يقبله الخادم دائمًا.
+  async function prepareSample(blob) {
+    const mono = await decodeMono(await blob.arrayBuffer());
+    const seconds = mono.length / RATE;
+    const st = $("cloneStatus");
+    pending = encodeWav(mono.subarray(0, SAMPLE_SECONDS * RATE));
+    showSample(pending);
+    refreshSaveBtn();
+    if (seconds < 8) setStatus(st, "العيّنة قصيرة (" + arNum(Math.round(seconds)) + " ث). سجّل ١٥ ثانية على الأقل لنتيجة أقرب لصوتك.", "err");
+    else setStatus(st, "استمع للعيّنة، ثم أكّد أنها صوتك واعتمدها.", "ok");
   }
 
   const fmtTime = (s) => String(Math.floor(s / 60)).padStart(2, "0") + ":" + String(Math.floor(s % 60)).padStart(2, "0");
@@ -344,7 +387,7 @@
     }
     let stream;
     try {
-      // إيقاف معالجات المتصفح يحافظ على طبيعة الصوت للاستنساخ
+      // إيقاف معالجات المتصفح يحافظ على طبيعة الصوت
       stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } });
     } catch {
       return setStatus(st, "لم يُسمح باستخدام الميكروفون. اسمح به من إعدادات المتصفح ثم حاول مجددًا.", "err");
@@ -358,9 +401,7 @@
       $("recBtn").classList.remove("recording");
       $("recBtn").textContent = "⏺️ أعد التسجيل";
       try {
-        const { blob, seconds } = await toWav(new Blob(chunks, { type: recorder.mimeType }));
-        setSample(blob, "my-voice.wav");
-        setStatus(st, seconds < 30 ? "التسجيل قصير (" + arNum(Math.round(seconds)) + " ث). يُفضّل ٣٠ ثانية على الأقل لنتيجة أقرب لصوتك." : "تم التسجيل. استمع له ثم أنشئ النسخة.", seconds < 30 ? "err" : "ok");
+        await prepareSample(new Blob(chunks, { type: recorder.mimeType }));
       } catch {
         setStatus(st, "تعذرت معالجة التسجيل. حاول مرة أخرى أو اختر ملفًا صوتيًا.", "err");
       }
@@ -374,91 +415,86 @@
     recTimer = setInterval(() => {
       const s = (Date.now() - start) / 1000;
       $("recTime").textContent = fmtTime(s);
-      if (s >= MAX_REC_SECONDS && recorder.state === "recording") recorder.stop();
+      if (s >= SAMPLE_SECONDS && recorder.state === "recording") recorder.stop();
     }, 250);
   };
 
-  $("fileInput").onchange = (e) => {
+  $("fileInput").onchange = async (e) => {
     const f = e.target.files[0];
     if (!f) return;
-    if (f.size > 10 * 1024 * 1024) return setStatus($("cloneStatus"), "الملف أكبر من ١٠ ميجابايت. اختر مقطعًا أقصر.", "err");
-    setSample(f, f.name);
-    setStatus($("cloneStatus"), "تم اختيار الملف.", "ok");
-  };
-
-  $("cloneBtn").onclick = async () => {
-    const st = $("cloneStatus");
-    if (!sample || !$("consent").checked) return;
-    const form = new FormData();
-    form.append("name", "صوتي — " + new Date().toLocaleDateString("ar-EG"));
-    form.append("files", sample, sampleName);
-    form.append("labels", JSON.stringify({ language: "ar" }));
-    $("cloneBtn").disabled = true;
-    setStatus(st, "جارٍ إنشاء نسخة صوتك…");
+    if (f.size > 50 * 1024 * 1024) return setStatus($("cloneStatus"), "الملف كبير جدًا. اختر مقطعًا أقصر.", "err");
     try {
-      const res = await api("/voices/add", { method: "POST", body: form });
-      const { voice_id } = await res.json();
-      store.set("voiceId", voice_id);
-      store.set("voiceName", form.get("name"));
-      await loadVoices().catch(() => refreshVoiceInfo());
-      setStatus(st, "تم إنشاء نسخة صوتك ✅ اذهب إلى «تحويل» وجرّبها.", "ok");
-    } catch (e) {
-      setStatus(st, e.message, "err");
-    } finally {
-      refreshCloneBtn();
+      await prepareSample(f);
+    } catch {
+      setStatus($("cloneStatus"), "تعذرت قراءة هذا الملف الصوتي. جرّب ملفًا آخر.", "err");
     }
   };
 
-  /* ---------------- الإعدادات ---------------- */
+  $("saveVoiceBtn").onclick = async () => {
+    const st = $("cloneStatus");
+    if (!pending || !$("consent").checked) return;
+    try {
+      await voiceSet(pending);
+      voice = pending;
+      refreshVoiceInfo();
+      setStatus(st, "تم حفظ عيّنة صوتك ✅ اذهب إلى «تحويل» وجرّبها.", "ok");
+    } catch {
+      setStatus(st, "تعذر حفظ العيّنة على الهاتف. تأكد أن المتصفح ليس في وضع التصفح الخفي.", "err");
+    }
+  };
+
+  /* ---------------- الرمز والخادم والإعدادات ---------------- */
+
+  $("saveTokenBtn").onclick = () => {
+    const t = $("hfToken").value.trim();
+    if (!t) { store.del("token"); return setStatus($("keyStatus"), "حُذف الرمز. سيعمل التطبيق بالحصة المجانية بدون حساب.", "ok"); }
+    if (!/^hf_[A-Za-z0-9]{20,}$/.test(t)) return setStatus($("keyStatus"), "الرمز يبدأ عادة بـ hf_ — تأكد من نسخه كاملًا.", "err");
+    store.set("token", t);
+    setStatus($("keyStatus"), "تم حفظ الرمز ✅", "ok");
+  };
+
+  $("saveSpaceBtn").onclick = () => {
+    const st = $("spaceStatus");
+    const v = $("space").value.trim();
+    if (!v) { store.del("space"); $("space").value = DEFAULT_SPACE; return setStatus(st, "أُعيد العنوان الافتراضي.", "ok"); }
+    let u;
+    try { u = new URL(v); } catch { return setStatus(st, "العنوان غير صحيح.", "err"); }
+    if (u.protocol !== "https:" || !u.hostname.endsWith(".hf.space")) return setStatus(st, "العنوان يجب أن يكون بالشكل https://الاسم.hf.space", "err");
+    store.set("space", u.origin);
+    $("space").value = u.origin;
+    setStatus(st, "تم الحفظ ✅", "ok");
+  };
 
   function loadSettingsUI() {
     const s = { ...DEFAULTS, ...store.get("settings", {}) };
-    $("model").value = s.model;
-    for (const k of ["stability", "similarity", "speed"]) {
+    for (const k of ["exaggeration", "pace"]) {
       $(k).value = s[k];
       $(k + "Out").textContent = arNum(s[k]);
     }
   }
-  function saveSettings() {
-    store.set("settings", {
-      model: $("model").value,
-      stability: +$("stability").value,
-      similarity: +$("similarity").value,
-      speed: +$("speed").value,
-    });
+  ["exaggeration", "pace"].forEach((k) => $(k).addEventListener("input", () => {
+    store.set("settings", { exaggeration: +$("exaggeration").value, pace: +$("pace").value });
     loadSettingsUI();
-  }
-  ["model", "stability", "similarity", "speed"].forEach((k) => $(k).addEventListener("input", saveSettings));
+  }));
   $("resetSettings").onclick = () => { store.del("settings"); loadSettingsUI(); };
 
-  $("quotaBtn").onclick = async () => {
-    const q = $("quota");
-    q.textContent = "…";
-    try {
-      const d = await (await api("/user/subscription")).json();
-      q.textContent = `استخدمت ${arNum(d.character_count)} من ${arNum(d.character_limit)} حرف — الباقة: ${d.tier}`;
-    } catch (e) {
-      q.textContent = e.message;
-    }
-  };
-
   $("forgetBtn").onclick = () => {
-    if (!confirm("سيُحذف المفتاح والإعدادات والمقاطع المحفوظة من هذا الهاتف. نسخة صوتك تبقى في حسابك على ElevenLabs. متابعة؟")) return;
+    if (!confirm("ستُحذف عيّنة صوتك والرمز والإعدادات والمقاطع المحفوظة من هذا الهاتف. متابعة؟")) return;
     Object.keys(localStorage).filter((k) => k.startsWith("sawti.")).forEach((k) => localStorage.removeItem(k));
-    indexedDB.deleteDatabase("sawti");
-    location.reload();
+    const r = indexedDB.deleteDatabase("sawti");
+    r.onsuccess = r.onerror = r.onblocked = () => location.reload();
   };
 
   /* ---------------- البداية ---------------- */
 
+  store.del("key"); store.del("voiceId"); store.del("voiceName"); // بقايا النسخة السابقة
   $("text").value = store.get("draft", "");
+  $("hfToken").value = store.get("token", "");
+  $("space").value = store.get("space", DEFAULT_SPACE);
   updateCount();
   loadSettingsUI();
   refreshVoiceInfo();
-  if (store.get("key", "")) {
-    $("apiKey").value = store.get("key", "");
-    loadVoices().catch(() => { /* سيظهر الخطأ عند أول استخدام */ });
-  }
+  voiceGet().then((b) => { voice = b || null; refreshVoiceInfo(); if (voice) showSample(voice); }).catch(() => {});
   if ("serviceWorker" in navigator && location.protocol === "https:") navigator.serviceWorker.register("sw.js").catch(() => {});
 
   window.__sawti = { splitText }; // للاختبار

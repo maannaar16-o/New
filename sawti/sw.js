@@ -1,5 +1,5 @@
-// يخزن ملفات الواجهة فقط ليفتح التطبيق بسرعة؛ طلبات ElevenLabs تمر مباشرة للشبكة.
-const CACHE = "sawti-v1";
+// يخزن ملفات الواجهة فقط ليفتح التطبيق بسرعة؛ طلبات خادم الصوت تمر مباشرة للشبكة.
+const CACHE = "sawti-v2";
 const FILES = ["./", "index.html", "css/style.css", "js/app.js", "manifest.webmanifest", "icons/icon.svg", "icons/icon-192.png", "icons/icon-512.png"];
 
 self.addEventListener("install", (e) => {

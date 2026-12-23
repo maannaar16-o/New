@@ -20,7 +20,7 @@
     <!-- ============ تحويل النص ============ -->
     <section id="tab-speak" class="tab active">
       <div id="needSetup" class="notice hidden">
-        لم يتم تجهيز صوتك بعد. افتح تبويب <b>«صوتي»</b> بالأسفل لإضافة المفتاح وتسجيل صوتك.
+        لم يتم تجهيز صوتك بعد. افتح تبويب <b>«صوتي»</b> بالأسفل وسجّل عيّنة قصيرة من صوتك.
       </div>
 
       <div class="card">
@@ -51,29 +51,14 @@
     <!-- ============ إعداد الصوت ============ -->
     <section id="tab-voice" class="tab">
       <div class="card">
-        <h2>١. مفتاح ElevenLabs</h2>
-        <p class="small">أنشئ حسابًا على elevenlabs.io ثم انسخ مفتاح الـ API من صفحة <b>API Keys</b>. استنساخ الصوت يتطلب باقة مدفوعة (Starter أو أعلى). المفتاح يُحفظ على هاتفك فقط.</p>
-        <input id="apiKey" type="password" dir="ltr" autocomplete="off" placeholder="sk_...">
-        <button id="saveKeyBtn" type="button">حفظ والتحقق</button>
-        <div id="keyStatus" class="status" role="status"></div>
-      </div>
-
-      <div class="card">
-        <h2>٢. صوتك</h2>
+        <h2>عيّنة صوتك</h2>
         <div id="voiceInfo" class="small"></div>
-
-        <label for="voiceSelect">اختر صوتًا موجودًا في حسابك</label>
-        <select id="voiceSelect"><option value="">— لا يوجد —</option></select>
-
-        <h3>أو أنشئ نسخة جديدة من صوتك</h3>
-        <p class="small">سجّل دقيقة تقريبًا في مكان هادئ وأنت تقرأ هذا النص بصوتك الطبيعي:</p>
+        <p class="small">سجّل من ١٥ إلى ٣٠ ثانية في مكان هادئ وأنت تقرأ هذا النص بصوتك الطبيعي. العيّنة تُحفظ على هاتفك وتُرسل مع كل نص ليُقرأ بنبرة صوتك.</p>
         <blockquote id="script">
           السلام عليكم ورحمة الله وبركاته. أسجّل هذا المقطع بصوتي الطبيعي كي يتعلّم التطبيق طريقة نطقي ونبرة صوتي.
           في الصباح الباكر أحبّ أن أشرب كوبًا من الشاي، ثم أقرأ قليلًا قبل أن أبدأ يومي.
           هل جرّبت يومًا أن تمشي على شاطئ البحر وقت الغروب؟ إنه شعور رائع حقًّا!
           العلم نور، والصبر مفتاح الفرج، ومن جدّ وجد، ومن زرع حصد.
-          أتحدث الآن بهدوء ووضوح، أحيانًا أرفع صوتي قليلًا، وأحيانًا أتكلم ببطء، حتى تظهر كل تفاصيل صوتي.
-          شكرًا جزيلًا على الاستماع، وإلى اللقاء في تسجيل آخر إن شاء الله.
         </blockquote>
 
         <div class="row">
@@ -86,8 +71,16 @@
         <audio id="samplePlayer" controls class="hidden"></audio>
 
         <label class="check"><input id="consent" type="checkbox"> أؤكد أن هذا صوتي أنا.</label>
-        <button id="cloneBtn" class="primary" type="button" disabled>✨ أنشئ نسخة صوتي</button>
+        <button id="saveVoiceBtn" class="primary" type="button" disabled>✅ اعتمد هذه العيّنة</button>
         <div id="cloneStatus" class="status" role="status"></div>
+      </div>
+
+      <div class="card">
+        <h2>رمز Hugging Face (اختياري ومجاني)</h2>
+        <p class="small">التطبيق يعمل بدون أي حساب، لكن الحصة اليومية المجانية صغيرة. لزيادتها أنشئ حسابًا مجانيًا على huggingface.co ثم من <b>Settings ← Access Tokens</b> أنشئ رمزًا من نوع Read والصقه هنا. الرمز يُحفظ على هاتفك فقط.</p>
+        <input id="hfToken" type="password" dir="ltr" autocomplete="off" placeholder="hf_...">
+        <button id="saveTokenBtn" type="button">حفظ</button>
+        <div id="keyStatus" class="status" role="status"></div>
       </div>
     </section>
 
@@ -101,29 +94,21 @@
     <section id="tab-settings" class="tab">
       <div class="card">
         <h2>إعدادات الصوت</h2>
-        <label for="model">النموذج</label>
-        <select id="model">
-          <option value="eleven_multilingual_v2">Multilingual v2 — جودة عالية (موصى به)</option>
-          <option value="eleven_v3">Eleven v3 — الأكثر تعبيرًا</option>
-          <option value="eleven_flash_v2_5">Flash v2.5 — الأسرع والأرخص</option>
-        </select>
-
-        <label for="stability">الثبات <output id="stabilityOut"></output></label>
-        <input id="stability" type="range" min="0" max="1" step="0.05">
-        <label for="similarity">التشابه مع صوتك <output id="similarityOut"></output></label>
-        <input id="similarity" type="range" min="0" max="1" step="0.05">
-        <label for="speed">السرعة <output id="speedOut"></output></label>
-        <input id="speed" type="range" min="0.7" max="1.2" step="0.05">
-        <p class="small">الثبات والتشابه والسرعة لا تُطبَّق مع نموذج Eleven v3.</p>
+        <label for="exaggeration">التعبير والانفعال <output id="exaggerationOut"></output></label>
+        <input id="exaggeration" type="range" min="0.25" max="1" step="0.05">
+        <label for="pace">الالتزام بإيقاع العيّنة <output id="paceOut"></output></label>
+        <input id="pace" type="range" min="0.2" max="1" step="0.05">
         <button id="resetSettings" type="button">إعادة القيم الافتراضية</button>
       </div>
       <div class="card">
-        <h2>الرصيد</h2>
-        <div id="quota" class="small">—</div>
-        <button id="quotaBtn" type="button">تحديث</button>
+        <h2>الخادم (متقدم)</h2>
+        <p class="small">التطبيق يستخدم نموذج Chatterbox المفتوح المصدر على مساحة مجانية في Hugging Face. إن أنشأت نسخة خاصة بك من المساحة ضع عنوانها هنا.</p>
+        <input id="space" type="url" dir="ltr" autocomplete="off">
+        <button id="saveSpaceBtn" type="button">حفظ</button>
+        <div id="spaceStatus" class="status" role="status"></div>
       </div>
       <div class="card">
-        <button id="forgetBtn" class="danger" type="button">حذف المفتاح والبيانات من هذا الهاتف</button>
+        <button id="forgetBtn" class="danger" type="button">حذف عيّنة الصوت والبيانات من هذا الهاتف</button>
       </div>
     </section>
   </main>
